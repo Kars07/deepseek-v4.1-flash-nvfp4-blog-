@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Blackwell-Native NVFP4 for DeepSeek-V4.1-Flash: Custom SM100 Kernels, Shrunk-Q FlashMLA, and Zero-Mismatch RL on 4× B200</title>
+  <meta name="description" content="Custom Blackwell SM100 NVFP4 kernels (PTX e2m1x2, CUTLASS EVT, L2-Tiled FlashMLA), shrinking Q to NVFP4 with RHT-128, 4× B200 DeepSeek-V4.1-Flash rollouts, and zero-mismatch per-token NVFP4 RL." />
+  <meta property="og:title" content="Blackwell-Native NVFP4 for DeepSeek-V4.1-Flash on 4× B200" />
+  <meta property="og:description" content="SM100 CUTLASS EVT up to 1.60× BF16, Shrunk-Q FlashMLA with 21.6× less VRAM and lower KL than BF16-Q, 0.000000 rollout-vs-train KL, and 1,967 tok/s on 4× B200." />
+  <meta property="og:image" content="assets/figures/06_architecture_pipeline_diagram.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <script>
+    (function () {
+      var saved = localStorage.getItem("blog-theme");
+      var theme = saved || (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.setAttribute("data-theme", theme);
+    })();
+  </script>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+  <!-- Top Navigation (LMSYS minimal style) -->
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="#top">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>KARS07</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#introduction">Article</a>
+        <a href="#architecture-overview">Architecture</a>
+        <a href="#shrinking-q-flashmla">Shrunk-Q FlashMLA</a>
+        <a href="#rl-recipes">NVFP4 RL</a>
+        <a href="#rollouts-4xb200">4× B200 Rollouts</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="icon-btn" href="https://github.com/Kars07/deepseek-v4.1-flash-nvfp4-infer" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.09 3.29 9.4 7.86 10.92.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.24 2.75.12 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.79-.01 3.17 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/>
+          </svg>
+          <span>Code</span>
+        </a>
+
+        <button class="icon-btn" id="theme-toggle" type="button" aria-label="Toggle dark and light theme">
+          <svg id="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+          <svg id="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none" aria-hidden="true">
+            <circle cx="12" cy="12" r="5"/>
+            <line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/>
+            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
+            <line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/>
+            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
+          </svg>
+          <span id="theme-label">Dark</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="page-shell" id="top">
+    <!-- Sticky Left Sidebar TOC (exact LMSYS style) -->
+    <aside class="toc-sidebar" aria-label="Table of contents">
+      <a class="toc-back" href="https://github.com/Kars07/deepseek-v4.1-flash-nvfp4-infer" target="_blank" rel="noopener noreferrer">
+        &lsaquo; Code &amp; Kernels Repo
+      </a>
+      <p class="toc-heading">On This Page</p>
+      <ul class="toc-list">
+        <li><a href="#introduction">Introduction</a></li>
+        <li><a href="#why-deepseek-v41" class="toc-sub">Why DeepSeek-V4.1-Flash</a></li>
+        <li><a href="#architecture-overview">Architecture Overview</a></li>
+        <li><a href="#linear-memory-sm100">NVFP4 Linear &amp; SM100 EVT</a></li>
+        <li><a href="#memory-table" class="toc-sub">Peak Memory Breakdown</a></li>
+        <li><a href="#sm100-ptx-evt" class="toc-sub">PTX e2m1x2 &amp; CUTLASS EVT</a></li>
+        <li><a href="#shrinking-q-flashmla">Shrinking Q to NVFP4 &amp; FlashMLA</a></li>
+        <li><a href="#rht-rope-guard" class="toc-sub">RHT-128 + BF16 RoPE Guard</a></li>
+        <li><a href="#l2-flashmla" class="toc-sub">L2-Tiled FlashMLA vs Split-K</a></li>
+        <li><a href="#rl-recipes">Per-Token NVFP4 RL Recipes</a></li>
+        <li><a href="#precision-contract" class="toc-sub">Exact Quantizer Contract</a></li>
+        <li><a href="#rl-results" class="toc-sub">Reward, Grad Norm &amp; KL</a></li>
+        <li><a href="#rl-latency" class="toc-sub">Train Time &amp; 27.6× Sync</a></li>
+        <li><a href="#rollouts-4xb200">4× B200 Production Rollouts</a></li>
+        <li><a href="#engram-prefetch" class="toc-sub">Lossless MXFP4→FP8 Engram</a></li>
+        <li><a href="#nvml-telemetry" class="toc-sub">Rollout Metrics &amp; NVML</a></li>
+        <li><a href="#takeaways">Key Takeaways &amp; Repro</a></li>
+      </ul>
+    </aside>
+
+    <!-- Main Editorial Column -->
+    <main class="article">
+      <header class="article-header">
+        <h1 class="article-title">Blackwell-Native NVFP4 for DeepSeek-V4.1-Flash: Custom SM100 Kernels, Shrunk-Q FlashMLA, and Zero-Mismatch RL on 4× B200</h1>
+        <div class="article-meta">
+          <span>Raphael Eniaiyejuni (<a href="https://github.com/Kars07" target="_blank" rel="noopener noreferrer">@Kars07</a>)</span>
+          <span class="meta-sep">&middot;</span>
+          <span>December 2026</span>
+          <span class="meta-sep">&middot;</span>
+          <span>4× NVIDIA B200 (SM100)</span>
+          <span class="meta-sep">&middot;</span>
+          <a href="https://github.com/Kars07/deepseek-v4.1-flash-nvfp4-infer" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+        </div>
+      </header>
+
+      <!-- TL;DR Left-Bordered Block -->
+      <blockquote class="tldr-box">
+        <strong>TL;DR:</strong> We build and benchmark a Blackwell-native (<code>sm_100a</code>) NVFP4 inference and reinforcement learning stack for <strong><code>nvidia/DeepSeek-V4.1-Flash-NVFP4</code></strong> (552B MoE + 196B Engram) on <strong>4× NVIDIA B200</strong>. By combining a single-pass hardware PTX <code>e2m1x2</code> quantizer (<strong>12.6×</strong> faster), custom CUTLASS SM100 EVT epilogues (<strong>1.23×–1.60×</strong> faster than cuBLAS BF16, up to <strong>2,124 TFLOP/s</strong>), and a shared orthogonal <strong>RHT-128 + BF16 RoPE guard</strong> that shrinks Query (<em>Q</em>) into NVFP4 alongside the KV cache, our L2-Tiled FlashMLA delivers <strong>1.38×</strong> end-to-end attention speedup with <strong>21.6×</strong> less peak VRAM and <strong>lower softmax KL than keeping <em>Q</em> in BF16</strong>. In RL, enforcing an identical per-token activation and per-row weight scaling contract eliminates rollout-vs-train logprob divergence (<strong><code>KL = 0.000000</code></strong>) while slashing policy weight sync <strong>27.6×</strong> (<code>21.06 ms → 0.76 ms</code>) and cutting linear peak memory up to <strong>84.7%</strong>.
+      </blockquote>
+
+      <!-- Headline KPI Cards -->
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-val">2,124 TF/s</div>
+          <div class="kpi-label">SM100 CUTLASS EVT Linear<br>(1.23×–1.60× vs cuBLAS BF16)</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val">21.6× less</div>
+          <div class="kpi-label">FlashMLA Peak VRAM<br>(1.38× speed, KL &lt; BF16-Q)</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val">KL = 0.0000</div>
+          <div class="kpi-label">Aligned NVFP4 RL Contract<br>(27.6× faster weight sync)</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val">1,967 tok/s</div>
+          <div class="kpi-label">4× B200 552B+196B Rollout<br>(0.884 reward, 100% pass@8)</div>
+        </div>
+      </div>
+
+      <!-- 1. Introduction -->
+      <h2 id="introduction">Introduction</h2>
+      <p>
+        Reinforcement learning (RL) on frontier Mixture-of-Experts (MoE) models is bottlenecked simultaneously by three walls: rollout generation latency, KV-cache memory bandwidth at long context, and train/inference numerical mismatch when deploying low-precision samplers alongside higher-precision trainers. NVIDIA's Blackwell architecture (<code>SM100</code>) introduces native <code>FP4 (E2M1)</code> tensor cores with fine-grained <code>1×16</code> micro-block FP8 (<code>E4M3</code>) scaling — opening a path to halve memory traffic relative to FP8 while keeping numerical fidelity high enough for RL.
+      </p>
+      <p>
+        Yet naive 4-bit recipes fail in practice for two distinct reasons. First, saving extra quantized transpose/scale buffers for NVFP4 backward passes balloons activation memory unless backward propagation is restructured around either <strong>high-precision BF16</strong> or <strong>on-the-fly dequantized BF16</strong> GEMMs. Second, even a subtle discrepancy between rollout and training quantization granularity — such as per-row weight scaling in training vs. tensor-wide weight scaling during rollout — injects persistent KL drift that destabilizes GRPO policy updates with sudden gradient-norm spikes.
+      </p>
+
+      <h3 id="why-deepseek-v41">Why DeepSeek-V4.1-Flash Aligns with Blackwell SM100 NVFP4</h3>
+      <p>
+        We target <strong><code>nvidia/DeepSeek-V4.1-Flash-NVFP4</code></strong> (429.01 GB across 84 shards): a 40-layer hybrid architecture pairing <strong>552B MoE parameters</strong> (384 routed NVFP4 experts, <code>top-6</code> active per token) with <strong>196B conditional Engram N-gram memory</strong> at layers 1 and 14. Every critical GEMM and attention dimension aligns cleanly with SM100 NVFP4 tile boundaries (multiples of 128/256):
+      </p>
+      <ul>
+        <li><strong>MoE Expert Projections:</strong> <code>hidden_size = 5120</code>, <code>moe_intermediate_size = 2304</code> (both exact multiples of 256, zero padding waste on <code>128×256</code> CUTLASS SM100 tiles).</li>
+        <li><strong>Multi-Head Latent Attention (MLA):</strong> <code>num_attention_heads = 64</code>, <code>num_key_value_heads = 1</code>, <code>head_dim = 512</code> (nope latent), <code>qk_rope_head_dim = 64</code>.</li>
+        <li><strong>Engram Tables:</strong> Stored as packed MXFP4 (<code>E2M1x2</code>) with block-32 <code>UE8M0</code> scales, offloaded to host CPU RAM (384 GiB) and accessed over Unified Virtual Addressing (UVA).</li>
+      </ul>
+
+      <!-- 2. Architecture Overview -->
+      <h2 id="architecture-overview">Architecture Overview</h2>
+      <p>
+        The diagram below shows our closed-loop Blackwell SM100 stack. Production rollouts run the full 552B MoE + 196B Engram checkpoint across <strong>4× B200</strong> via <code>vLLM v0.31.0 + FlashInfer</code> (<code>TP=4/EP=4</code> with MNNVL AllReduce and <code>140 SMs</code> TRT-LLM NVFP4 MoE + <code>8 SMs</code> overlap). On the kernel and training side, our custom <code>Fidel-nvfp4-kernels</code> extensions provide single-pass PTX <code>e2m1x2</code> quantization, CUTLASS SM100 EVT fused epilogues, L2-Tiled Shrunk-<em>Q</em> FlashMLA, and an aligned per-token/per-row RL weight-sync contract.
+      </p>
+
+      <figure class="figure-card">
+        <div class="figure-canvas" id="diag-architecture"></div>
+        <figcaption class="figure-caption">
+          <span><strong>Figure 1.</strong> End-to-end Blackwell SM100 NVFP4 architecture connecting CPU-offloaded Engram, 4× B200 vLLM/FlashInfer rollouts, Shrunk-Q FlashMLA, and aligned zero-KL RL updates.</span>
+          <a href="assets/figures/06_architecture_pipeline_diagram.png" target="_blank" rel="noopener">Open 220-DPI PNG &nearr;</a>
+        </figcaption>
+      </figure>
+
+      <!-- 3. NVFP4 Linear Memory & SM100 EVT -->
+      <h2 id="linear-memory-sm100">NVFP4 Linear Memory &amp; Blackwell SM100 Kernel Optimizations</h2>
+
+      <h3 id="memory-table">Peak Memory Breakdown: Default vs. High-Precision vs. Dequantized</h3>
+      <p>
+        We benchmarked <code>fidel_nvfp4</code> on NVIDIA B200 using the reference blog linear shape <code>(2048, 2048) → 8192</code> (<code>dtype=torch.bfloat16</code>) as well as exact DeepSeek-V4.1-Flash MoE expert shapes (<code>5120 → 2304</code> and <code>2304 → 5120</code>). The <code>default</code> mode quantizes activations, weights, and upstream gradients for an all-NVFP4 backward pass — incurring extra saved quantized transposes, scale tensors, and scratch buffers. Both <code>high precision</code> (BF16 backward) and <code>dequantized</code> (dequantize saved NVFP4 operands back to BF16 in backward) eliminate that memory cliff:
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Mode (2048→8192)</th>
+              <th>Fwd (MB)</th>
+              <th>Bwd (MB)</th>
+              <th>E2E (MB)</th>
+              <th>&Delta; Fwd</th>
+              <th>&Delta; E2E</th>
+              <th>E2E Time</th>
+              <th>dW cos (qtrue)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>default</code> (NVFP4 bwd)</td>
+              <td>180.51</td>
+              <td>313.76</td>
+              <td>313.76</td>
+              <td>+0.00%</td>
+              <td>+0.00%</td>
+              <td>10.706 ms</td>
+              <td>0.961235</td>
+            </tr>
+            <tr class="row-best">
+              <td><code>high precision</code> (BF16 bwd)</td>
+              <td><strong>19.29</strong></td>
+              <td><strong>48.00</strong></td>
+              <td><strong>48.00</strong></td>
+              <td><span class="pill pill-green">-89.31%</span></td>
+              <td><span class="pill pill-green">-84.70%</span></td>
+              <td><strong>0.245 ms</strong></td>
+              <td>0.995604</td>
+            </tr>
+            <tr class="row-best">
+              <td><code>dequantized</code> (Dequant bwd)</td>
+              <td><strong>20.54</strong></td>
+              <td>67.29</td>
+              <td>67.29</td>
+              <td><span class="pill pill-green">-88.62%</span></td>
+              <td><span class="pill pill-green">-78.55%</span></td>
+              <td>0.272 ms</td>
+              <td><strong>0.999997</strong></td>
+            </tr>
+            <tr>
+              <td><code>bf16_cublas</code> (Reference)</td>
+              <td>8.00</td>
+              <td>48.00</td>
+              <td>48.00</td>
+              <td>-95.57%</td>
+              <td>-84.70%</td>
+              <td>0.166 ms</td>
+              <td>1.000000*</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        Notice the gradient diagnostic under heavy-tailed outlier activations (last column): <code>dequantized</code> achieves a <strong><code>0.999997</code></strong> weight-gradient cosine similarity against the true gradient of the quantized forward pass (<code>qtrue</code>), compared to <code>0.995604</code> for <code>high precision</code> and <code>0.961235</code> for <code>default</code>.
+      </p>
+
+      <h3 id="sm100-ptx-evt">Single-Pass PTX <code>e2m1x2</code> Quantizer &amp; CUTLASS SM100 EVT Epilogue</h3>
+      <p>
+        Our baseline B200 kernel run (<code>v1</code>) achieved only <code>266–458 TFLOP/s</code> on <code>StaticNVFP4Linear</code> — slower than cuBLAS BF16 — because Python-side amax reductions, multi-pass FP32 casting, and separate post-GEMM epilogue scaling kernels saturated HBM bandwidth. We eliminated every bottleneck in two stages:
+      </p>
+      <ol>
+        <li><strong>Single-Pass Fused BF16 Quantizer (<code>v2</code>):</strong> Implemented <code>quantize_fast_bf16_row_kernel</code> (one CTA per row, single HBM read, warp-shuffle row-amax, Blackwell hardware PTX <code>cvt.rn.satfinite.e2m1x2.f32</code>, and direct write into CUTLASS SM100 swizzled blocked-scale layout). Quantization latency dropped from <strong><code>142 µs → 11.3 µs</code> (12.6× faster)</strong>.</li>
+        <li><strong>CUTLASS SM100 EVT Epilogue (<code>v3</code>):</strong> Replaced separate post-GEMM scaling with <code>cutlass_nvfp4_evt.cu</code>, fusing per-row activation scale <code>ga[m]</code> and per-column weight scale <code>gb[n]</code> directly inside Tensor Memory (TMEM) before writing BF16 output.</li>
+      </ol>
+
+      <figure class="figure-card">
+        <div class="chart-toolbar">
+          <span class="chart-title-bar">Interactive Benchmark — NVFP4 Linear Memory &amp; SM100 Throughput</span>
+          <div class="tab-group" id="tabs-linear">
+            <button class="tab-btn active" data-tab="speed">SM100 Speed Progression</button>
+            <button class="tab-btn" data-tab="memory">Peak Memory (2048→8192)</button>
+          </div>
+        </div>
+        <div class="figure-canvas" id="chart-linear"></div>
+        <figcaption class="figure-caption">
+          <span><strong>Figure 2.</strong> Hover bars for exact latency and TFLOP/s. CUTLASS SM100 EVT reaches <strong>1.23×–1.60×</strong> over cuBLAS BF16 across all blog and DeepSeek-V4.1-Flash MoE shapes (peak <strong>2,123.7 TFLOP/s</strong>).</span>
+          <a href="assets/figures/01_nvfp4_linear_memory_and_speed.png" target="_blank" rel="noopener">Open PNG &nearr;</a>
+        </figcaption>
+      </figure>
+
+      <!-- 4. Shrinking Q to NVFP4 & FlashMLA -->
+      <h2 id="shrinking-q-flashmla">Shrinking <em>Q</em> to NVFP4 on DeepSeek-V4.1-Flash MLA &amp; FlashMLA</h2>
+      <p>
+        Standard quantized-KV attention keeps queries <em>Q</em> in BF16 and dequantizes the KV cache on the fly — leaving NVFP4 tensor cores completely unused during attention logit computation. In DeepSeek-V4.1-Flash's absorbed MLA, the latent query/key dimension is <code>d_nope = 512</code> with a decoupled rotary slice <code>d_rope = 64</code>. Shrinking <em>Q</em><sub>nope</sub> into NVFP4 alongside <em>K</em><sub>nope</sub> unlocks native SM100 <code>FP4 × FP4</code> tensor-core GEMMs while shrinking the MLA KV cache from <strong><code>1,152 B/tok</code> (BF16) → <code>420 B/tok</code> (2.74× smaller)</strong>.
+      </p>
+
+      <h3 id="rht-rope-guard">Why RHT-128 + BF16 RoPE Guard Beats Keeping <em>Q</em> in BF16</h3>
+      <p>
+        Naively quantizing <em>Q</em><sub>nope</sub> to NVFP4 spikes attention softmax KL from <code>0.0107</code> to <code>0.0174</code> because heavy-tailed channel outliers distort 1×16 block scales. Applying an identical orthogonal <strong>Randomized Hadamard Transform (RHT-128)</strong> to both <em>Q</em><sub>nope</sub> and <em>c</em><sub>KV</sub> spreads outlier energy uniformly while preserving exact inner products ((<em>Q</em><em>R</em>)(<em>K</em><em>R</em>)<sup>⊤</sup> = <em>Q</em><em>K</em><sup>⊤</sup>). Keeping the tiny 64-dim RoPE slice in BF16 and fusing its contribution inside our CUTLASS SM100 EVT epilogue (<code>ga[m]·gb[n]·acc + (1/√d)·C_rope</code>) achieves <strong>strictly lower softmax KL (<code>0.00906–0.00912</code>) than keeping <em>Q</em> in BF16 without RHT</strong> (<code>0.00918–0.01068</code>).
+      </p>
+
+      <figure class="figure-card">
+        <div class="figure-canvas" id="diag-flashmla"></div>
+        <figcaption class="figure-caption">
+          <span><strong>Figure 3.</strong> Zero-crossing orthogonal dataflow for Shrunk NVFP4-Q × NVFP4-K L2-Tiled FlashMLA with fused BF16 RoPE guard and exact inverse RHT (<code>H · D</code>).</span>
+          <a href="assets/figures/08_shrunk_q_flashmla_diagram.png" target="_blank" rel="noopener">Open PNG &nearr;</a>
+        </figcaption>
+      </figure>
+
+      <h3 id="l2-flashmla">L2-Tiled SM100 FlashMLA vs. Scalar Split-K Decoding</h3>
+      <p>
+        We tested two full attention fusion strategies for <em>O</em> = softmax(<em>S</em>) · <em>c</em><sub>KV</sub>:
+      </p>
+      <ul>
+        <li><strong>L2-Tiled SM100 FlashMLA EVT (Kept):</strong> Streams KV tiles through CUTLASS SM100 EVT (<code>tcgen05</code> FP4 tensor cores), fuses online softmax rescaling in <code>flashmla_nvfp4.cu</code> without materializing the full <em>M</em><sub>q</sub> × <em>S</em><sub>kv</sub> score matrix, and applies exact inverse RHT (<em>H</em> · <em>D</em>) on the final output. Achieves <strong>1.19×–1.38× end-to-end speedup</strong> over BF16 while cutting peak attention VRAM <strong>5.4×–21.6×</strong> (<code>1,280 MB → 59.2 MB</code> at 32k context, output cosine <code>0.9968–0.9975</code>).</li>
+        <li><strong>Scalar Split-K SRAM Decoding (Reverted):</strong> A hand-written LUT dequant split-K CUDA kernel ran at <code>69–275 ms</code> (<code>0.01×</code> vs BF16). On Blackwell SM100, scalar FP4 LUT dequant cannot compete with <code>tcgen05</code> tensor cores — so we benchmarked, proved it slower, and cleanly reverted it.</li>
+      </ul>
+
+      <figure class="figure-card">
+        <div class="chart-toolbar">
+          <span class="chart-title-bar">Interactive Benchmark — Shrunk-Q MLA EVT, FlashMLA VRAM &amp; Softmax KL</span>
+          <div class="tab-group" id="tabs-mla">
+            <button class="tab-btn active" data-tab="evt">EVT Logit Speedup</button>
+            <button class="tab-btn" data-tab="flash">FlashMLA Peak VRAM</button>
+            <button class="tab-btn" data-tab="kl">Softmax KL Ablations</button>
+          </div>
+        </div>
+        <div class="figure-canvas" id="chart-mla"></div>
+        <figcaption class="figure-caption">
+          <span><strong>Figure 4.</strong> Switch tabs to inspect CUTLASS SM100 EVT score speedups (up to <strong>1.68× / 706.7 TF/s</strong>), L2-Tiled FlashMLA VRAM savings (<strong>21.6×</strong>), and why RHT-128 NVFP4-Q beats unrotated BF16-Q.</span>
+          <a href="assets/figures/02_nvfp4_q_mla_flashmla.png" target="_blank" rel="noopener">Open PNG &nearr;</a>
+        </figcaption>
+      </figure>
+
+      <!-- 5. Per-Token NVFP4 RL Recipes -->
+      <h2 id="rl-recipes">Per-Token NVFP4 MoE RL Recipes: High-Precision vs. Dequantized Backward</h2>
+      <p>
+        We implement and compare both Blackwell-native per-token NVFP4 MoE RL recipes across 80 GRPO steps on the exact DeepSeek-V4.1-Flash MoE expert geometry (<code>5120 → 2304</code>, <code>top-6</code> routing) with mismatched rollout vs. training microbatch sizes and periodic heavy-tail activation spikes:
+      </p>
+      <ul>
+        <li><strong>Recipe A — High-Precision Backward:</strong> Per-token NVFP4 rollout &amp; forward via SM100 CUTLASS EVT; saves BF16 activations/weights for BF16 Tensor Core <code>Wgrad</code> and <code>Dgrad</code> (FP32 accumulation).</li>
+        <li><strong>Recipe B — Dequantized Backward:</strong> Per-token NVFP4 rollout &amp; forward via SM100 CUTLASS EVT; dequantizes saved NVFP4 activations and NVFP4 weights on the fly into BF16 Tensor Core <code>Wgrad</code> and <code>Dgrad</code>, keeping backward gradients faithful to the quantized forward trajectory (<code>cos = 0.999997</code>).</li>
+      </ul>
+
+      <figure class="figure-card">
+        <div class="chart-toolbar">
+          <span class="chart-title-bar">Tensor Precision Dataflow — Toggle Recipe</span>
+          <div class="tab-group" id="tabs-recipes">
+            <button class="tab-btn active" data-tab="hp">A. High-Precision Backward</button>
+            <button class="tab-btn" data-tab="deq">B. Dequantized Backward</button>
+          </div>
+        </div>
+        <div class="figure-canvas" id="diag-recipes"></div>
+        <figcaption class="figure-caption">
+          <span><strong>Figure 5.</strong> Notice the single structural difference: High-Precision Backward routes <code>keep BF16</code> into <code>Wgrad</code>/<code>Dgrad</code>, while Dequantized Backward routes <code>dequantize NVFP4 → BF16</code> from the quantized buffers.</span>
+          <a href="assets/figures/07_nvfp4_backward_recipes_diagram.png" target="_blank" rel="noopener">Open Side-by-Side PNG &nearr;</a>
+        </figcaption>
+      </figure>
+
+      <h3 id="precision-contract">The Exact Quantizer Contract: Why Per-Row Weight Alignment Matters</h3>
+      <div class="callout">
+        <div class="callout-title">Key Finding — Hidden Weight-Scale Mismatch Bug Caught &amp; Fixed</div>
+        During our first Phase 3 run, rollout inference used a <strong>tensor-wide</strong> NVFP4 weight scale while the training forward pass used a <strong>per-row</strong> weight scale — even though both used identical per-token activation quantization. That single discrepancy injected a <strong><code>0.0499</code> mean / <code>0.0686</code> peak KL divergence</strong>, triggered a <strong>+65% gradient-norm spike (<code>7.62</code>)</strong> at step 68, and degraded end reward from <code>0.695 → 0.646</code>. Adding <code>rowwise_weight=True</code> to <code>StaticNVFP4Linear</code> locked rollout and training to the exact same quantizer contract and drove KL to <strong><code>0.000000</code></strong> across all 80 steps.
+      </div>
+
+      <h3 id="rl-results">RL Stability Results: Reward, Gradient Norm &amp; KL Mismatch</h3>
+      <p>
+        With aligned per-token activation and per-row weight quantization, both NVFP4 RL recipes closely track the BF16 reward curve throughout training without a single anomalous gradient spike. Hover anywhere along the charts below to compare all five configurations step-by-step:
+      </p>
+
+      <figure class="figure-card">
+        <div class="chart-toolbar">
+          <span class="chart-title-bar">Reward (EMA + Raw)</span>
+        </div>
+        <div class="figure-canvas" id="chart-rl-reward"></div>
+        <figcaption class="figure-caption">
+          <span><strong>Figure 6a.</strong> Aligned <code>nvfp4_high_precision</code> (0.695) and <code>nvfp4_dequantized</code> (0.685) tightly track <code>bf16</code> (0.701); weight-scale mismatch drifts down to 0.646.</span>
+          <a href="assets/figures/03_rl_reward_gradnorm_kl.png" target="_blank" rel="noopener">Open Combined PNG &nearr;</a>
+        </figcaption>
+      </figure>
+
+      <figure class="figure-card">
+        <div class="chart-toolbar">
+          <span class="chart-title-bar">Grad Norm (Spikes Under Weight-Scale Mismatch vs. Aligned NVFP4)</span>
+        </div>
+        <div class="figure-canvas" id="chart-rl-gradnorm"></div>
+        <figcaption class="figure-caption">
+          <span><strong>Figure 6b.</strong> Both aligned NVFP4 variants stay bounded (max <code>4.66 / 4.75</code> vs BF16 <code>4.62</code>), whereas mismatched weight scaling triggers a sharp <code>7.62 (+65%)</code> spike at step 68.</span>
+          <a href="assets/figures/03_rl_reward_gradnorm_kl.png" target="_blank" rel="noopener">Open Combined PNG &nearr;</a>
+        </figcaption>
+      </figure>
+
+      <figure class="figure-card">
+        <div class="chart-toolbar">
+          <span class="chart-title-bar">Rollout-vs-Train Logprob KL Mismatch (Half-Batch Rollout vs. Full-Batch Train)</span>
+        </div>
+        <div class="figure-canvas" id="chart-rl-kl"></div>
+        <figcaption class="figure-caption">
+          <span><strong>Figure 6c.</strong> Tensorwise activation scaling drifts to <code>0.0175</code> mean KL under batch mismatch; weight-scale mismatch climbs to <code>0.0686</code>; aligned per-token + per-row stays identically <code>0.000000</code>.</span>
+          <a href="assets/figures/03_rl_reward_gradnorm_kl.png" target="_blank" rel="noopener">Open Combined PNG &nearr;</a>
+        </figcaption>
+      </figure>
+
+      <h3 id="rl-latency">Train Time &amp; 27.6× Faster Policy Weight Sync</h3>
+      <p>
+        In an unoptimized NVFP4 RL loop, re-quantizing 48 MoE experts after every AdamW step to synchronize rollout weights took <strong><code>21.06 ms</code></strong>, and unoptimized tensorwise training took <strong><code>42.33 ms/step</code></strong>. Routing weight quantization and activation quantization through our single-pass Blackwell PTX <code>e2m1x2</code> kernel cut policy sync <strong>27.6×</strong> (<code>21.06 ms → 0.76 ms</code>) and accelerated RL training <strong>2.45×</strong> (<code>42.33 ms → 17.26 / 17.59 ms</code>) — within ~14% of BF16 step time while preserving full NVFP4 rollout throughput:
+      </p>
+
+      <figure class="figure-card">
+        <div class="chart-toolbar">
+          <span class="chart-title-bar">Interactive Benchmark — RL Step Latency &amp; Weight Sync</span>
+          <div class="tab-group" id="tabs-rl-latency">
+            <button class="tab-btn active" data-tab="breakdown">End-to-End Breakdown</button>
+            <button class="tab-btn" data-tab="train">Train Time per Step</button>
+          </div>
+        </div>
+        <div class="figure-canvas" id="chart-rl-latency"></div>
+        <figcaption class="figure-caption">
+          <span><strong>Figure 7.</strong> End-to-end RL step drops from <code>75.5 ms → 24.0 ms</code> with PTX <code>e2m1x2</code> weight sync (<code>0.76 ms</code> across 48 experts).</span>
+          <a href="assets/figures/04_rl_train_and_sync_time.png" target="_blank" rel="noopener">Open PNG &nearr;</a>
+        </figcaption>
+      </figure>
+
+      <!-- 6. 4x B200 Production Rollouts -->
+      <h2 id="rollouts-4xb200">Production 4× NVIDIA B200 Rollouts: <code>nvidia/DeepSeek-V4.1-Flash-NVFP4</code></h2>
+      <p>
+        To validate the full 552B MoE + 196B Engram checkpoint in production RL rollout conditions, we deployed <code>nvidia/DeepSeek-V4.1-Flash-NVFP4</code> on <strong>4× NVIDIA B200</strong> (Modal Cloud, 716 GiB combined HBM3e + 384 GiB host RAM) using <strong>vLLM v0.31.0 + FlashInfer</strong> with <code>TP=4 / EP=4</code> and MNNVL AllReduce.
+      </p>
+
+      <h3 id="engram-prefetch">Engineering Unblocks: Lossless MXFP4→FP8 Engram &amp; 7× Faster Prefetch Load</h3>
+      <ul>
+        <li><strong>Lossless MXFP4 → FP8 Engram Unpacking:</strong> The checkpoint packs Engram tables at layers 1 and 14 as MXFP4 (<code>E2M1x2</code>) with block-32 <code>UE8M0</code> scales, whereas vLLM v0.31.0 allocates FP8 Engram rows. Because every 4-bit <code>E2M1</code> value is <em>exact</em> in <code>float8_e4m3fn</code>, our loader hook unpacks each <code>E2M1</code> nibble into its exact FP8 equivalent on load while keeping block-32 <code>UE8M0</code> scales untouched — zero precision loss.</li>
+        <li><strong>7× Faster 429 GB Checkpoint Load:</strong> Enabling <code>safetensors_load_strategy="prefetch"</code> and persistent <code>VLLM_CACHE_ROOT</code> cut 9P volume weight loading from <code>437s → 39–67s</code>.</li>
+        <li><strong>Massive KV Headroom:</strong> Sharded weights occupy <strong><code>75.14 GiB/GPU</code></strong>, leaving <strong><code>75.63 GiB/GPU</code></strong> dedicated to KV cache — capacity for <strong><code>3,251,037</code> concurrent tokens</strong> (<code>793.7×</code> concurrency at 4k context).</li>
+      </ul>
+
+      <h3 id="nvml-telemetry">Rollout Throughput, Verifiable Reward &amp; 4-GPU NVML Telemetry</h3>
+      <p>
+        Across 8 GRPO rollout steps (32 math/algorithmic completions per step, <code>G=8</code>), steady-state steps 4–8 complete in <strong><code>2.52–2.93 s/step</code></strong> at <strong><code>1,509–1,967 gen tok/s</code></strong> (peak <strong><code>2,026 total tok/s</code></strong>, <code>47.1–61.5 tok/s/seq</code>). Crucially, verifiable reward averages <strong><code>0.8836</code></strong> with <strong><code>87.9%</code> pass@1</strong> and <strong><code>100.0%</code> pass@8 on every single step</strong> — confirming our lossless MXFP4→FP8 Engram patch preserves full reasoning fidelity.
+      </p>
+
+      <figure class="figure-card">
+        <div class="chart-toolbar">
+          <span class="chart-title-bar">Interactive 4× B200 Dashboard — Rollout, Reward &amp; NVML</span>
+          <div class="tab-group" id="tabs-4xb200">
+            <button class="tab-btn active" data-tab="throughput">Rollout Time &amp; tok/s</button>
+            <button class="tab-btn" data-tab="reward">Verifiable Reward</button>
+            <button class="tab-btn" data-tab="nvml">4-GPU NVML Telemetry</button>
+          </div>
+        </div>
+        <div class="figure-canvas" id="chart-4xb200"></div>
+        <figcaption class="figure-caption">
+          <span><strong>Figure 8.</strong> Live 4× B200 production telemetry (<code>1965 MHz</code> sustained SM clock, <code>158.69 / 179.06 GiB</code> HBM/GPU, <code>393–409 W</code> avg / <code>593–632 W</code> peak, <code>45–50 °C</code>).</span>
+          <a href="assets/figures/05_4xb200_deepseek_v41_rollout_telemetry.png" target="_blank" rel="noopener">Open Combined PNG &nearr;</a>
+        </figcaption>
+      </figure>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>GPU</th>
+              <th>SM Avg</th>
+              <th>SM Peak</th>
+              <th>MemCtrl</th>
+              <th>HBM Used / Total</th>
+              <th>Power Avg / Peak</th>
+              <th>Clock · Temp</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>B200 #0</td><td>55.1%</td><td>100.0%</td><td>16.5%</td><td>158.69 / 179.06 GiB</td><td>409.1 / 632.2 W</td><td>1965 MHz · 50 °C</td>
+            </tr>
+            <tr>
+              <td>B200 #1</td><td>57.0%</td><td>100.0%</td><td>13.0%</td><td>158.69 / 179.06 GiB</td><td>393.5 / 597.0 W</td><td>1965 MHz · 45 °C</td>
+            </tr>
+            <tr>
+              <td>B200 #2</td><td>56.5%</td><td>100.0%</td><td>13.1%</td><td>158.69 / 179.06 GiB</td><td>398.7 / 606.7 W</td><td>1965 MHz · 49 °C</td>
+            </tr>
+            <tr>
+              <td>B200 #3</td><td>57.3%</td><td>100.0%</td><td>13.3%</td><td>158.69 / 179.06 GiB</td><td>393.0 / 592.8 W</td><td>1965 MHz · 50 °C</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- 7. Key Takeaways & Reproducibility -->
+      <h2 id="takeaways">Key Takeaways &amp; Reproducibility</h2>
+      <ol>
+        <li><strong>Fuse both ends of NVFP4 GEMMs on Blackwell:</strong> Without a single-pass hardware PTX <code>e2m1x2</code> quantizer and CUTLASS SM100 EVT epilogue, FP4 GEMMs lose to cuBLAS BF16 on memory traffic. With both fused, NVFP4 beats cuBLAS BF16 by <strong>1.23×–1.60×</strong> (up to <strong>2,124 TFLOP/s</strong>).</li>
+        <li><strong>Shrinking <em>Q</em> to NVFP4 is strictly a win with RHT-128 + BF16 RoPE:</strong> Orthogonal rotation makes NVFP4-<em>Q</em> × NVFP4-<em>K</em> <em>more</em> accurate than unrotated BF16-<em>Q</em> × NVFP4-<em>K</em> while enabling L2-Tiled FlashMLA at <strong>1.38× speed</strong> and <strong>21.6× less peak VRAM</strong>.</li>
+        <li><strong>Lock both activation and weight scaling contracts in RL:</strong> Matching per-token activation scaling alone is not enough — weight-scale granularity must match identically across rollout and trainer to hit <strong><code>KL = 0.000000</code></strong> and prevent gradient-norm spikes.</li>
+        <li><strong>Choose High-Precision vs. Dequantized backward by goal:</strong> <code>high precision</code> gives minimum peak memory (<code>-84.7%</code>) and lowest step latency (<code>17.26 ms</code>); <code>dequantized</code> delivers <code>0.999997</code> gradient fidelity to the quantized forward pass while still cutting e2e memory <code>78.6%</code>.</li>
+      </ol>
+
+      <div class="code-block">
+        <div class="code-header">
+          <span>Reproduce All B200 Benchmarks &amp; Figures</span>
+          <button class="copy-btn" type="button">Copy</button>
+        </div>
+        <pre><code>git clone https://github.com/Kars07/deepseek-v4.1-flash-nvfp4-infer.git
+cd deepseek-v4.1-flash-nvfp4-infer
+
+# Regenerate all 8 publication figures locally from saved B200 JSONs
+python plotting/generate_blog_figures.py
+
+# Run 1× / 4× NVIDIA B200 benchmarks on Modal Cloud
+modal run modal_infra/modal_setup.py --phase phase1
+modal run modal_infra/modal_setup.py --phase evt
+modal run modal_infra/modal_setup.py --phase phase2
+modal run modal_infra/modal_setup.py --phase phase3</code></pre>
+      </div>
+
+      <div class="code-block">
+        <div class="code-header">
+          <span>BibTeX Citation</span>
+          <button class="copy-btn" type="button">Copy</button>
+        </div>
+        <pre><code>@misc{eniaiyejuni2026deepseekv41nvfp4,
+  title  = {Blackwell-Native NVFP4 for DeepSeek-V4.1-Flash: Custom SM100 Kernels, Shrunk-Q FlashMLA, and Zero-Mismatch RL on 4x B200},
+  author = {Eniaiyejuni, Raphael},
+  year   = {2026},
+  url    = {https://kars07.github.io/deepseek-v4.1-flash-nvfp4-blog-/},
+  code   = {https://github.com/Kars07/deepseek-v4.1-flash-nvfp4-infer}
+}</code></pre>
+      </div>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <span>Built with pure HTML, CSS, vanilla JS, and theme-aware inline SVG &middot; </span>
+    <a href="https://github.com/Kars07/deepseek-v4.1-flash-nvfp4-infer" target="_blank" rel="noopener noreferrer">Kernels &amp; Benchmarks</a>
+    <span> &middot; </span>
+    <a href="https://github.com/Kars07/deepseek-v4.1-flash-nvfp4-blog-" target="_blank" rel="noopener noreferrer">Blog Source</a>
+  </footer>
+
+  <script src="data/benchmarks.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
