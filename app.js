@@ -921,6 +921,98 @@
     host.appendChild(svg);
   }
 
+  /* Chart 6: Phase 2B vLLM Max-Opt Saturation Sweep & 1:1 GRPO Comparison */
+  function renderVllmMaxOptChart(tab = "sweep") {
+    const host = document.getElementById("chart-vllm-maxopt");
+    const p2b = DATA.phase2b;
+    const p2 = DATA.phase2;
+    if (!host || !p2b || !p2) return;
+    host.innerHTML = "";
+    const frame = createChartFrame(760, 355, { l: 66, r: 54, t: 46, b: 54 });
+    const { svg, iw, ih, pad } = frame;
+
+    if (tab === "sweep") {
+      const sweep = p2b.concurrency_sweep;
+      const cats = sweep.map((s) => `Batch ${s.concurrency}`);
+      const mapY = drawAxes(frame, 0, 24000, 6, "Aggregate Throughput (tok/s)", cats, (v) => `${(v / 1000).toFixed(0)}k`);
+      drawLegend(svg, [
+        { label: "Decode Output tok/s (left)", color: "var(--c-evt)" },
+        { label: "Total Prompt+Gen tok/s (left)", color: "var(--c-deq)" },
+        { label: "4-GPU Avg SM Util % (right)", color: "var(--c-mismatch)", line: true },
+      ], 66, 22);
+
+      const mapSM = (v) => pad.t + ih * (1 - v / 115);
+      for (let i = 0; i <= 5; i++) {
+        const sv = i * 20;
+        const tx = el("text", { x: pad.l + iw + 8, y: mapSM(sv) + 4, "font-size": 11, fill: "var(--c-mismatch)" }, svg);
+        tx.textContent = `${sv}%`;
+      }
+
+      const gW = iw / sweep.length;
+      const bW = 42;
+      const smPts = [];
+      sweep.forEach((s, i) => {
+        const cx = pad.l + gW * (i + 0.5);
+        [
+          { val: s.output_tok_per_s, name: "Output tok/s", color: "var(--c-evt)", dx: -bW / 2 - 3 },
+          { val: s.total_tok_per_s, name: "Total tok/s", color: "var(--c-deq)", dx: bW / 2 + 3 },
+        ].forEach((b) => {
+          const x = cx + b.dx - bW / 2;
+          const y = mapY(b.val);
+          const bar = el("rect", { x, y, width: bW, height: Math.max(2, pad.t + ih - y), rx: 3.5, fill: b.color, style: "cursor:pointer" }, svg);
+          const note = (s.concurrency === 64 || s.concurrency === 128) ? "<br><i>Note: live Triton JIT compile stall</i>" : "";
+          bar.addEventListener("mousemove", (e) => showTip(e, `<b>Batch ${s.concurrency}</b> (${s.elapsed_s}s)<br>${b.name}: <b>${b.val.toLocaleString()} tok/s</b><br>Per-req: <b>${s.per_req_tok_per_s} tok/s</b><br>4-GPU SM: <b>${s.sm_util_avg_pct}%</b> | MemCtrl: ${s.mem_ctrl_avg_pct}%<br>Power: <b>${s.power_avg_w}W</b> avg / ${s.power_max_w}W peak${note}`));
+          bar.addEventListener("mouseleave", hideTip);
+          const t = el("text", { x: x + bW / 2, y: y - 6, "text-anchor": "middle", "font-size": 10.4, "font-weight": 650, fill: "var(--chart-text)" }, svg);
+          t.textContent = Math.round(b.val).toLocaleString();
+        });
+        smPts.push([cx, mapSM(s.sm_util_avg_pct)]);
+      });
+      const pd = smPts.map((p, i) => `${i === 0 ? "M" : "L"} ${p[0]} ${p[1]}`).join(" ");
+      el("path", { d: pd, fill: "none", stroke: "var(--c-mismatch)", "stroke-width": 2.4 }, svg);
+      smPts.forEach((p, i) => {
+        const s = sweep[i];
+        const c = el("circle", { cx: p[0], cy: p[1], r: 5, fill: "var(--c-mismatch)", stroke: "var(--bg)", "stroke-width": 1.5, style: "cursor:pointer" }, svg);
+        c.addEventListener("mousemove", (e) => showTip(e, `<b>Batch ${s.concurrency}</b><br>4-GPU Avg SM Util: <b>${s.sm_util_avg_pct}%</b> (peak ${s.sm_util_max_pct}%)`));
+        c.addEventListener("mouseleave", hideTip);
+      });
+    } else {
+      const g2b = p2b.grpo_suite;
+      const fp8Fast = Math.min(...p2.steps.map((s) => s.rollout_time_s));
+      const nv4Fast = Math.min(...g2b.steps.map((s) => s.rollout_time_s));
+      const cats = ["Mean Reward\n(×100)", "Pass@1\n(%)", "Pass@8\n(All 8)", "Fastest Step\n(relative speed)"];
+      const mapY = drawAxes(frame, 0, 115, 5, "Score (%) / Relative Speed", cats, (v) => `${Math.round(v)}`);
+      drawLegend(svg, [
+        { label: "Phase 2: FLASHINFER_MLA (fp8 KV)", color: "var(--c-tensor)" },
+        { label: "Phase 2B: FLASHMLA (nvfp4_ds_mla KV)", color: "var(--c-hp)" },
+      ], 66, 22);
+
+      const fp8Vals = [p2.overall_reward_mean * 100, p2.overall_pass_at_1 * 100, 100, (100 / fp8Fast)];
+      const nv4Vals = [g2b.overall_reward_mean * 100, g2b.overall_pass_at_1 * 100, g2b.overall_pass_at_8 * 100, (100 / nv4Fast)];
+      const fp8Txt = [p2.overall_reward_mean.toFixed(3), `${(p2.overall_pass_at_1 * 100).toFixed(1)}%`, "100%", `${fp8Fast.toFixed(2)}s`];
+      const nv4Txt = [g2b.overall_reward_mean.toFixed(3), `${(g2b.overall_pass_at_1 * 100).toFixed(1)}%`, "100%", `${nv4Fast.toFixed(2)}s`];
+
+      const gW = iw / cats.length;
+      const bW = 46;
+      cats.forEach((_, i) => {
+        const cx = pad.l + gW * (i + 0.5);
+        [
+          { val: fp8Vals[i], txt: fp8Txt[i], name: "Phase 2 (fp8 KV)", color: "var(--c-tensor)", dx: -bW / 2 - 3 },
+          { val: nv4Vals[i], txt: nv4Txt[i], name: "Phase 2B (nvfp4_ds_mla KV)", color: "var(--c-hp)", dx: bW / 2 + 3 },
+        ].forEach((b) => {
+          const x = cx + b.dx - bW / 2;
+          const y = mapY(b.val);
+          const bar = el("rect", { x, y, width: bW, height: Math.max(2, pad.t + ih - y), rx: 3.5, fill: b.color, style: "cursor:pointer" }, svg);
+          bar.addEventListener("mousemove", (e) => showTip(e, `<b>${b.name}</b><br>${cats[i].replace("\n", " ")}: <b>${b.txt}</b>`));
+          bar.addEventListener("mouseleave", hideTip);
+          const t = el("text", { x: x + bW / 2, y: y - 6, "text-anchor": "middle", "font-size": 11, "font-weight": 650, fill: b.color }, svg);
+          t.textContent = b.txt;
+        });
+      });
+    }
+    host.appendChild(svg);
+  }
+
   /* ---------- Wire Tabs ---------- */
   function bindTabs(groupId, callback) {
     const group = document.getElementById(groupId);
@@ -958,5 +1050,8 @@
 
     render4xB200Chart("throughput");
     bindTabs("tabs-4xb200", render4xB200Chart);
+
+    renderVllmMaxOptChart("sweep");
+    bindTabs("tabs-vllm-maxopt", renderVllmMaxOptChart);
   });
 })();

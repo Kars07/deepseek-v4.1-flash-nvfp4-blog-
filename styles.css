@@ -587,6 +587,16 @@ td:first-child {
   color: var(--text);
 }
 
+.table-wrap-text th,
+.table-wrap-text td {
+  text-align: left;
+}
+
+.table-wrap-text td:last-child {
+  white-space: normal;
+  min-width: 280px;
+}
+
 thead th {
   background: var(--bg-subtle);
   color: var(--text-muted);

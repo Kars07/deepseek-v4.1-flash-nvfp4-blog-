@@ -87,6 +87,8 @@
         <li><a href="#rollouts-4xb200">4× B200 Production Rollouts</a></li>
         <li><a href="#engram-prefetch" class="toc-sub">Lossless MXFP4→FP8 Engram</a></li>
         <li><a href="#nvml-telemetry" class="toc-sub">Rollout Metrics &amp; NVML</a></li>
+        <li><a href="#vllm-maxopt-baseline" class="toc-sub">vLLM Max-Opt (NVFP4-KV)</a></li>
+        <li><a href="#vllm-vs-fidel" class="toc-sub">vLLM vs. Fidel-NVFP4</a></li>
         <li><a href="#takeaways">Key Takeaways &amp; Repro</a></li>
       </ul>
     </aside>
@@ -108,7 +110,7 @@
 
       <!-- TL;DR Left-Bordered Block -->
       <blockquote class="tldr-box">
-        <strong>TL;DR:</strong> We build and benchmark a Blackwell-native (<code>sm_100a</code>) NVFP4 inference and reinforcement learning stack for <strong><code>nvidia/DeepSeek-V4.1-Flash-NVFP4</code></strong> (552B MoE + 196B Engram) on <strong>4× NVIDIA B200</strong>. By combining a single-pass hardware PTX <code>e2m1x2</code> quantizer (<strong>12.6×</strong> faster), custom CUTLASS SM100 EVT epilogues (<strong>1.23×–1.60×</strong> faster than cuBLAS BF16, up to <strong>2,124 TFLOP/s</strong>), and a shared orthogonal <strong>RHT-128 + BF16 RoPE guard</strong> that shrinks Query (<em>Q</em>) into NVFP4 alongside the KV cache, our L2-Tiled FlashMLA delivers <strong>1.38×</strong> end-to-end attention speedup with <strong>21.6×</strong> less peak VRAM and <strong>lower softmax KL than keeping <em>Q</em> in BF16</strong>. In RL, enforcing an identical per-token activation and per-row weight scaling contract eliminates rollout-vs-train logprob divergence (<strong><code>KL = 0.000000</code></strong>) while slashing policy weight sync <strong>27.6×</strong> (<code>21.06 ms → 0.76 ms</code>) and cutting linear peak memory up to <strong>84.7%</strong>.
+        <strong>TL;DR:</strong> We build and benchmark a Blackwell-native (<code>sm_100a</code>) NVFP4 inference and reinforcement learning stack for <strong><code>nvidia/DeepSeek-V4.1-Flash-NVFP4</code></strong> (552B MoE + 196B Engram) on <strong>4× NVIDIA B200</strong>. By combining a single-pass hardware PTX <code>e2m1x2</code> quantizer (<strong>12.6×</strong> faster), custom CUTLASS SM100 EVT epilogues (<strong>1.23×–1.60×</strong> faster than cuBLAS BF16, up to <strong>2,124 TFLOP/s</strong>), and a shared orthogonal <strong>RHT-128 + BF16 RoPE guard</strong> that shrinks Query (<em>Q</em>) into NVFP4 alongside the KV cache, our L2-Tiled FlashMLA delivers <strong>1.38×</strong> end-to-end attention speedup with <strong>21.6×</strong> less peak VRAM and <strong>lower softmax KL than keeping <em>Q</em> in BF16</strong>. In RL, enforcing an identical per-token activation and per-row weight scaling contract eliminates rollout-vs-train logprob divergence (<strong><code>KL = 0.000000</code></strong>) while slashing policy weight sync <strong>27.6×</strong> (<code>21.06 ms → 0.76 ms</code>) and cutting linear peak memory up to <strong>84.7%</strong>. On full-model 4× B200 serving, benchmarking vLLM's most-optimized <code>FLASHMLA_SPARSE_DSV41</code> + <code>nvfp4_ds_mla</code> stack reaches <strong>13,900 decode tok/s (21,813 total tok/s, 93.6% SM)</strong> at <code>batch=256</code> and <strong>0.9317 verifiable reward (100% pass@8)</strong>.
       </blockquote>
 
       <!-- Headline KPI Cards -->
@@ -126,8 +128,8 @@
           <div class="kpi-label">Aligned NVFP4 RL Contract<br>(27.6× faster weight sync)</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-val">1,967 tok/s</div>
-          <div class="kpi-label">4× B200 552B+196B Rollout<br>(0.884 reward, 100% pass@8)</div>
+          <div class="kpi-val">13.9k tok/s</div>
+          <div class="kpi-label">4× B200 vLLM Max-Opt<br>(21.8k total, 0.932 reward)</div>
         </div>
       </div>
 
@@ -450,6 +452,105 @@
             </tr>
             <tr>
               <td>B200 #3</td><td>57.3%</td><td>100.0%</td><td>13.3%</td><td>158.69 / 179.06 GiB</td><td>393.0 / 592.8 W</td><td>1965 MHz · 50 °C</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 id="vllm-maxopt-baseline">vLLM Most-Optimized Baseline: <code>FLASHMLA_SPARSE_DSV41</code> (<code>nvfp4_ds_mla</code>) &amp; 32→256 Saturation</h3>
+      <p>
+        Our Phase 2 GRPO run above used <code>batch=32</code> completions with <code>FLASHINFER_MLA_SPARSE_DSV41</code> (<code>fp8</code> KV cache), leaving the 4× B200 cluster at <code>55–57%</code> average SM utilization. To establish vLLM's true Blackwell ceiling (<strong>Phase 2B</strong>), we benchmarked vLLM v0.31.0's most-optimized serving configuration — switching attention to SM100-native <strong><code>FLASHMLA_SPARSE_DSV41</code></strong> + <strong><code>kv_cache_dtype="nvfp4_ds_mla"</code></strong> (NVFP4 NoPE + FP8 RoPE KV cache, <code>79.19 GiB/GPU</code>), enabling <code>moe_backend="flashinfer_trtllm"</code>, <code>enable_prefix_caching=True</code>, <code>async_scheduling=True</code>, and <code>FULL_AND_PIECEWISE</code> CUDA graphs captured across <code>[1, 2, 4, 8, 16, 32, 64, 128, 256]</code>.
+      </p>
+
+      <figure class="figure-card">
+        <div class="chart-toolbar">
+          <span class="chart-title-bar">Interactive Benchmark — vLLM Max-Opt Saturation &amp; NVFP4-KV GRPO</span>
+          <div class="tab-group" id="tabs-vllm-maxopt">
+            <button class="tab-btn active" data-tab="sweep">Concurrency Sweep (32→256)</button>
+            <button class="tab-btn" data-tab="grpo">FP8 vs. NVFP4-KV GRPO (1:1)</button>
+          </div>
+        </div>
+        <div class="figure-canvas" id="chart-vllm-maxopt"></div>
+        <figcaption class="figure-caption">
+          <span><strong>Figure 9.</strong> vLLM max-opt saturates 4× B200 at <strong>97.7% SM</strong> (<code>3,547</code> decode tok/s at <code>batch=32</code>) and <strong>13,900 decode / 21,813 total tok/s</strong> (<strong>93.6% SM</strong>) at <code>batch=256</code>, while improving verifiable GRPO reward to <strong>0.932</strong>.</span>
+          <a href="assets/figures/09_vllm_maxopt_saturation.png" target="_blank" rel="noopener">Open PNG &nearr;</a>
+        </figcaption>
+      </figure>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Batch</th>
+              <th>Time</th>
+              <th>Output tok/s</th>
+              <th>Total tok/s</th>
+              <th>Per-Req</th>
+              <th>SM Avg/Peak</th>
+              <th>MemCtrl</th>
+              <th>Power Avg/Peak</th>
+              <th>Notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="row-best">
+              <td><strong>32</strong></td><td><strong>2.31 s</strong></td><td><strong>3,546.5</strong></td><td><strong>5,565.6</strong></td><td><strong>110.8 tok/s</strong></td><td><strong>97.7% / 100%</strong></td><td>33.1%</td><td>553 / 632 W</td><td>Warmed CUDA graph</td>
+            </tr>
+            <tr>
+              <td>64</td><td>7.54 s</td><td>2,174.2</td><td>3,412.1</td><td>34.0 tok/s</td><td>41.0% / 100%</td><td>16.3%</td><td>434 / 733 W</td><td><span class="pill pill-amber">Triton JIT stall</span></td>
+            </tr>
+            <tr>
+              <td>128</td><td>8.51 s</td><td>3,850.3</td><td>6,042.5</td><td>30.1 tok/s</td><td>44.5% / 100%</td><td>20.5%</td><td>517 / 834 W</td><td><span class="pill pill-amber">_topk_topp JIT</span></td>
+            </tr>
+            <tr class="row-best">
+              <td><strong>256</strong></td><td><strong>4.72 s</strong></td><td><strong>13,899.5</strong></td><td><strong>21,813.0</strong></td><td><strong>54.3 tok/s</strong></td><td><strong>93.6% / 100%</strong></td><td><strong>45.8%</strong></td><td><strong>775 / 899 W</strong></td><td><strong>Peak 4× B200</strong></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>
+        Two practical systems takeaways stood out from Phase 2B:
+      </p>
+      <ul>
+        <li><strong>Zero accuracy drop from SM100 <code>nvfp4_ds_mla</code> KV cache:</strong> On the exact same 8-step GRPO rollout benchmark (32 completions/step, seeds <code>1000..1007</code>), <code>FLASHMLA_SPARSE_DSV41</code> + <code>nvfp4_ds_mla</code> achieved <strong><code>0.9317</code> mean reward</strong>, <strong><code>92.97%</code> pass@1</strong>, <strong><code>100.0%</code> pass@8</strong>, and a <strong><code>2.32 s</code></strong> fastest step (compared to <code>0.8836</code> / <code>87.89%</code> / <code>2.52 s</code> for Phase 2 <code>fp8</code>).</li>
+        <li><strong>Pre-warm every RL batch bucket:</strong> Both <code>batch=64</code> and <code>batch=128</code> (and GRPO steps 5 &amp; 7) saw sharp throughput dips where vLLM's <code>jit_monitor</code> logged live Triton sampling kernel compilations (<code>_topk_topp_kernel</code>, <code>_topp_sb_*</code>) on unseen shapes. Once warmed (<code>batch=32</code> and <code>batch=256</code>), SM utilization immediately snapped to <strong><code>93.6%–97.7%</code></strong>.</li>
+      </ul>
+
+      <h3 id="vllm-vs-fidel">Direct Comparison: vLLM Max-Opt vs. Our <code>Fidel-nvfp4-kernels</code></h3>
+      <p>
+        Rather than treating vLLM and our custom kernel library as competing replacements, benchmarking both side-by-side clarifies exactly where each layer wins in an end-to-end Blackwell RL stack:
+      </p>
+
+      <div class="table-wrap">
+        <table class="table-wrap-text">
+          <thead>
+            <tr>
+              <th>Layer / Capability</th>
+              <th>Winner</th>
+              <th>Key Evidence (Measured on B200 / 4× B200)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Full 552B+196B 4× B200 Serving</td>
+              <td><strong>vLLM Max-Opt</strong>*</td>
+              <td><code>13,900</code> decode / <code>21,813</code> total tok/s (<code>93.6% SM</code> at batch=256) with continuous batching &amp; prefix caching (*required our lossless MXFP4→FP8 Engram patch).</td>
+            </tr>
+            <tr class="row-best">
+              <td>Shrinking <em>Q</em> to NVFP4 (FlashMLA)</td>
+              <td><strong>Fidel-NVFP4</strong></td>
+              <td>vLLM's <code>FLASHMLA_SPARSE_DSV41</code> keeps <em>Q</em> unquantized (<code>use_prefill_query_quantization=False</code>). Our RHT-128 + BF16 RoPE EVT FlashMLA shrinks <em>Q</em> itself to NVFP4: <strong>1.38×</strong> speed, <strong>21.6× less VRAM</strong>, <strong>KL 0.0091 &lt; BF16-<em>Q</em></strong>.</td>
+            </tr>
+            <tr class="row-best">
+              <td>MoE Linear &amp; Policy Weight Sync</td>
+              <td><strong>Fidel-NVFP4</strong></td>
+              <td>Single-pass PTX <code>e2m1x2</code> + CUTLASS SM100 EVT hits <strong>2,124 TF/s</strong> (<strong>1.23×–1.60×</strong> vs cuBLAS BF16) and syncs 48 MoE experts in <strong>0.76 ms</strong> (<strong>27.6×</strong> faster).</td>
+            </tr>
+            <tr class="row-best">
+              <td>RL Backward &amp; Zero-KL Alignment</td>
+              <td><strong>Fidel-NVFP4</strong></td>
+              <td>vLLM is inference-only. Our aligned per-token + per-row contract achieves exact <strong><code>KL = 0.000000</code></strong> with <strong>-84.7%</strong> (HP) / <strong>-78.6%</strong> (Dequant, <code>cos=0.999997</code>) e2e memory.</td>
             </tr>
           </tbody>
         </table>
